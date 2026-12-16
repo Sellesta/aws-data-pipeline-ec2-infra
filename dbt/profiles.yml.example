@@ -1,0 +1,26 @@
+# Copy this file to dbt/profiles.yml (git-ignored) and fill in your credentials.
+# The Airflow dbt_run DAG passes --profiles-dir /opt/airflow/dbt so it reads
+# this file from the mounted volume.
+
+data_infra:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: "{{ env_var('DBT_DB_HOST', 'localhost') }}"
+      user: "{{ env_var('DBT_DB_USER', 'airflow') }}"
+      password: "{{ env_var('DBT_DB_PASSWORD', 'airflow') }}"
+      port: 5432
+      dbname: "{{ env_var('DBT_DB_NAME', 'airflow') }}"
+      schema: public
+      threads: 4
+
+    prod:
+      type: postgres
+      host: "{{ env_var('DBT_DB_HOST') }}"
+      user: "{{ env_var('DBT_DB_USER') }}"
+      password: "{{ env_var('DBT_DB_PASSWORD') }}"
+      port: 5432
+      dbname: "{{ env_var('DBT_DB_NAME', 'airflow') }}"
+      schema: public
+      threads: 8

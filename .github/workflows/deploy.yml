@@ -1,0 +1,69 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main, 'release/**']
+
+# Only one deploy at a time per environment
+concurrency:
+  group: deploy-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to EC2 (${{ github.ref_name == 'main' && 'prod' || 'qa' }})
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Determine environment
+        id: env
+        run: |
+          if [[ "${{ github.ref_name }}" == "main" ]]; then
+            echo "name=prod" >> $GITHUB_OUTPUT
+          else
+            echo "name=qa" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Configure AWS credentials (assume sub-account role)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id:     ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region:            ${{ secrets.AWS_REGION }}
+          role-to-assume:        ${{ steps.env.outputs.name == 'prod' && secrets.PROD_DEPLOY_ROLE_ARN || secrets.UAT_DEPLOY_ROLE_ARN }}
+          role-session-name:     github-deploy-${{ steps.env.outputs.name }}
+
+      - name: Write SSH private key
+        run: |
+          echo "${{ secrets.EC2_SSH_PRIVATE_KEY }}" > /tmp/deploy_key
+          chmod 600 /tmp/deploy_key
+
+      - name: Deploy via SSH
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ubuntu
+        run: |
+          ssh -i /tmp/deploy_key \
+              -o StrictHostKeyChecking=no \
+              -o ConnectTimeout=30 \
+              "$EC2_USER@$EC2_HOST" \
+              "APP_DIR=/home/ubuntu/data-infra bash /home/ubuntu/data-infra/scripts/deploy.sh"
+
+      - name: Verify Airflow health
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+        run: |
+          for i in {1..12}; do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+              "http://$EC2_HOST:8080/health" || echo "000")
+            if [ "$STATUS" = "200" ]; then
+              echo "Airflow is healthy (attempt $i)"
+              exit 0
+            fi
+            echo "Attempt $i: status=$STATUS — retrying in 10s..."
+            sleep 10
+          done
+          echo "Airflow health check failed after 120s"
+          exit 1

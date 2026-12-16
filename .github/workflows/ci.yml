@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  lint-and-test:
+    name: Lint DAGs & run tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install \
+            "apache-airflow==2.9.2" \
+            --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-2.9.2/constraints-3.11.txt"
+          pip install \
+            --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-2.9.2/constraints-3.11.txt" \
+            -r requirements.txt
+
+      - name: Lint DAGs with flake8
+        run: |
+          flake8 airflow/dags/ \
+            --max-line-length=120 \
+            --extend-ignore=E402,W503
+
+      - name: Run DAG integrity tests
+        env:
+          AIRFLOW__CORE__UNIT_TEST_MODE: "True"
+          AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: "sqlite:////tmp/airflow-test.db"
+        run: |
+          airflow db init
+          pytest airflow/tests/ -v --tb=short
+
+  dbt-compile:
+    name: dbt compile check
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dbt
+        run: pip install "dbt-core>=1.7.0,<1.9" "dbt-postgres>=1.7.0,<1.9"
+
+      - name: Write a compile-only profiles.yml
+        run: |
+          cat > dbt/profiles.yml << 'EOF'
+          data_infra:
+            target: dev
+            outputs:
+              dev:
+                type: postgres
+                host: localhost
+                user: airflow
+                password: airflow
+                port: 5432
+                dbname: airflow
+                schema: public
+                threads: 1
+          EOF
+
+      - name: dbt compile (parse-only, no DB needed)
+        working-directory: dbt
+        run: dbt parse --profiles-dir . --target dev
